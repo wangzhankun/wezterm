@@ -6,6 +6,7 @@ mod channelwrap;
 mod config;
 mod dirwrap;
 mod filewrap;
+mod gssapi;
 mod host;
 mod pty;
 mod session;

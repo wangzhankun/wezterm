@@ -1633,4 +1633,38 @@ Config {
 "#
         );
     }
+
+    /// Check if GSSAPI authentication is enabled
+    pub fn gssapi_authentication_enabled(&self) -> bool {
+        match self.get("gssapiauthentication") {
+            Some(val) => val != "no",
+            None => true, // Default to enabled
+        }
+    }
+
+    /// Check if GSSAPI credential delegation is enabled
+    pub fn gssapi_delegate_credentials(&self) -> bool {
+        match self.get("gssapidelegatecredentials") {
+            Some(val) => val == "yes",
+            None => false, // Default to disabled
+        }
+    }
+
+    /// Get Kerberos authentication setting
+    pub fn kerberos_authentication(&self) -> bool {
+        match self.get("kerberosauthentication") {
+            Some(val) => val != "no",
+            None => true, // Default to enabled
+        }
+    }
+
+    /// Get custom GSSAPI credential cache
+    pub fn gssapi_ccache(&self) -> Option<String> {
+        self.get("gssapiccache").map(|s| s.to_string())
+    }
+
+    /// Get custom keytab file
+    pub fn gssapi_keytab(&self) -> Option<String> {
+        self.get("gssapikeytab").map(|s| s.to_string())
+    }
 }

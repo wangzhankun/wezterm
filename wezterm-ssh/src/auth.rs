@@ -2,6 +2,9 @@ use crate::session::SessionEvent;
 use anyhow::Context;
 use smol::channel::{bounded, Sender};
 
+#[cfg(feature = "libssh-rs")]
+use crate::gssapi::create_gssapi_manager;
+
 #[derive(Debug)]
 pub struct AuthenticationPrompt {
     pub prompt: String,
@@ -129,6 +132,84 @@ impl crate::sessioninner::SessionInner {
     }
 
     #[cfg(feature = "libssh-rs")]
+    fn gssapi_auth(&mut self, sess: &libssh_rs::Session) -> anyhow::Result<bool> {
+        // Check if GSSAPI is enabled in config
+        if let Some(gssapi_enabled) = self.config.get("gssapiauthentication") {
+            if gssapi_enabled == "no" {
+                log::trace!("GSSAPI authentication disabled by config");
+                return Ok(false);
+            }
+        }
+
+        // Create GSSAPI manager
+        let gssapi_mgr = create_gssapi_manager();
+
+        if !gssapi_mgr.is_available() {
+            log::trace!("GSSAPI not available on this platform");
+            return Ok(false);
+        }
+
+        // Initialize GSSAPI
+        if let Err(e) = gssapi_mgr.initialize() {
+            log::warn!("Failed to initialize GSSAPI: {}", e);
+            return Ok(false);
+        }
+
+        // Get credentials
+        let creds = match gssapi_mgr.get_credentials() {
+            Ok(c) => c,
+            Err(e) => {
+                log::warn!("Failed to get GSSAPI credentials: {}", e);
+                return Ok(false);
+            }
+        };
+
+        // Log credential information
+        if let Some(ccache) = &creds.ccache {
+            log::trace!("Using GSSAPI ticket cache: {}", ccache.display());
+        }
+        if let Some(keytab) = &creds.keytab {
+            log::trace!("Using GSSAPI keytab: {}", keytab.display());
+        }
+
+        // Attempt GSSAPI authentication using libssh-rs-sys
+        // Note: libssh-rs doesn't expose GSSAPI methods, so we need to use sys bindings
+        #[cfg(target_os = "linux")]
+        {
+            use libssh_rs::sys;
+
+            // Get raw session pointer
+            let raw_session =
+                unsafe { std::mem::transmute_copy::<libssh_rs::Session, sys::ssh_session>(sess) };
+
+            // Attempt GSSAPI authentication
+            let rc = unsafe { sys::ssh_userauth_gssapi(raw_session) };
+
+            // SSH_OK is 0, SSH_AUTH_PARTIAL is 2
+            match rc as i32 {
+                0 => {
+                    log::info!("GSSAPI authentication successful");
+                    return Ok(true);
+                }
+                2 => {
+                    log::trace!("GSSAPI partial authentication, continuing...");
+                    return Ok(false);
+                }
+                _ => {
+                    log::warn!("GSSAPI authentication failed with code: {}", rc);
+                    return Ok(false);
+                }
+            }
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            log::trace!("GSSAPI authentication not implemented for this platform");
+            Ok(false)
+        }
+    }
+
+    #[cfg(feature = "libssh-rs")]
     pub fn authenticate_libssh(&mut self, sess: &libssh_rs::Session) -> anyhow::Result<()> {
         use std::collections::HashMap;
         let tx = self.tx_event.clone();
@@ -165,6 +246,13 @@ impl crate::sessioninner::SessionInner {
         loop {
             let auth_methods = sess.userauth_list(None)?;
             let mut status_by_method = HashMap::new();
+
+            // Try GSSAPI authentication first if available
+            if auth_methods.contains(AuthMethods::GSSAPI_MIC) {
+                if self.gssapi_auth(sess)? {
+                    return Ok(());
+                }
+            }
 
             if auth_methods.contains(AuthMethods::PUBLIC_KEY) {
                 match sess.userauth_public_key_auto(None, None)? {
